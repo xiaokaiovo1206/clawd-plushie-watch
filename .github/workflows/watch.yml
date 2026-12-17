@@ -1,0 +1,85 @@
+name: Clawd Plushie Watch
+
+on:
+  schedule:
+    # 每 10 分钟巡检一次（公开仓库完全免费无限跑；私有仓库每月也在 2000 分钟免费额度内）
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_push:
+        description: "发送一条测试推送到 iPhone Bark（验证配置是否成功）"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Clawd plushie availability & notify via Bark
+        env:
+          BARK_KEY: ${{ secrets.BARK_KEY }}
+          TEST_PUSH: ${{ inputs.test_push }}
+        run: |
+          chmod +x ./check.sh
+          result=$(./check.sh || true)
+          echo "Check result: $result"
+
+          status=$(echo "$result" | awk '{print $1}')
+          target_url=$(echo "$result" | awk '{print $2}')
+
+          # 兼容直接填 key 或粘贴完整 https://api.day.app/xxx/ 链接
+          clean_key=$(echo "$BARK_KEY" | sed -E 's|^https?://[^/]+/||; s|/.*$||')
+
+          send_bark() {
+            local title="$1"
+            local body="$2"
+            local url="$3"
+            local ring="$4"
+
+            if [ -z "$clean_key" ]; then
+              echo "⚠️ 未配置 BARK_KEY Secret，无法推送！"
+              exit 1
+            fi
+
+            jq -n \
+              --arg title "$title" \
+              --arg body "$body" \
+              --arg key "$clean_key" \
+              --arg url "$url" \
+              --arg call "$ring" \
+              '{
+                title: $title,
+                body: $body,
+                device_key: $key,
+                level: "timeSensitive",
+                group: "ClawdPlushie",
+                url: $url,
+                call: $call
+              }' \
+            | curl -sS --max-time 15 -X POST "https://api.day.app/push" \
+                -H "Content-Type: application/json; charset=utf-8" \
+                -d @-
+            echo ""
+          }
+
+          if [ "$TEST_PUSH" = "true" ]; then
+            send_bark \
+              "Clawd 巡检测试成功" \
+              "当前状态：$result（云端 24 小时盯盘已就绪！）" \
+              "${target_url:-https://claude.dev/terminal/}" \
+              "0"
+            exit 0
+          fi
+
+          if [ "$status" = "OPEN" ]; then
+            send_bark \
+              "Clawd 玩偶补货了！！" \
+              "检测到 /plushies 表单已开放，点这条通知直接去填地址抢！" \
+              "${target_url:-https://claude.dev/terminal/}" \
+              "1"
+          fi
